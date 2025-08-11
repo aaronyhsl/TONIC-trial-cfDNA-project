@@ -1,0 +1,126 @@
+---
+title: "nowave"
+format: html
+---
+
+
+```{r}
+library(QDNAseq)
+library(QDNAseq.hg38)
+library(NoWaves)
+library(CGHcall)
+```
+
+```{r}
+# Get copyNumbersSmooth data
+MyData <- read.table("~/projects/tonic_cfdna_project/src/r/spike_in_analysis/loo_all_controls/qdnaseq/copyNumbersSmooth_combined_bin100_simulation_loo_all_controls.txt", header=TRUE, sep="\t", na.strings=c("NA", "#N/A"), comment.char="#")
+```
+
+```{r}
+# Ensure output directory exists
+output_dir <- "~/projects/tonic_cfdna_project/src/r/spike_in_analysis/loo_all_controls/nowaves"
+if (!dir.exists(output_dir)) {
+  dir.create(output_dir, recursive = TRUE)
+}
+
+# Get healthy controls
+healthy_controls <- cbind(MyData[, 1:4], MyData[, grepl("^Control", colnames(MyData))])
+saveRDS(healthy_controls, file = file.path(output_dir, "healthy_controls.rds"))
+
+# Get each simulation group by the control they used
+simulation_tumor_using_control1 <- cbind(MyData[, 1:4], MyData[, grepl("Control1$", colnames(MyData))])
+simulation_tumor_using_control2 <- cbind(MyData[, 1:4], MyData[, grepl("Control2$", colnames(MyData))])
+simulation_tumor_using_control3 <- cbind(MyData[, 1:4], MyData[, grepl("Control3$", colnames(MyData))])
+simulation_tumor_using_control4 <- cbind(MyData[, 1:4], MyData[, grepl("Control4$", colnames(MyData))])
+simulation_tumor_using_control5 <- cbind(MyData[, 1:4], MyData[, grepl("Control5$", colnames(MyData))])
+simulation_tumor_using_control6 <- cbind(MyData[, 1:4], MyData[, grepl("Control6$", colnames(MyData))])
+simulation_tumor_using_control7 <- cbind(MyData[, 1:4], MyData[, grepl("Control7$", colnames(MyData))])
+simulation_tumor_using_control8 <- cbind(MyData[, 1:4], MyData[, grepl("Control8$", colnames(MyData))])
+simulation_tumor_using_control9 <- cbind(MyData[, 1:4], MyData[, grepl("Control9$", colnames(MyData))])
+simulation_tumor_using_control10 <- cbind(MyData[, 1:4], MyData[, grepl("Control10$", colnames(MyData))])
+simulation_tumor_using_control11 <- cbind(MyData[, 1:4], MyData[, grepl("Control11$", colnames(MyData))])
+simulation_tumor_using_control12 <- cbind(MyData[, 1:4], MyData[, grepl("Control12$", colnames(MyData))])
+simulation_tumor_using_control13 <- cbind(MyData[, 1:4], MyData[, grepl("Control13$", colnames(MyData))])
+simulation_tumor_using_control14 <- cbind(MyData[, 1:4], MyData[, grepl("Control14$", colnames(MyData))])
+
+```
+
+
+```{r}
+healthy_controls_filtered_control_1 <- healthy_controls[, !grepl("^Control_10$", colnames(healthy_controls))]
+healthy_controls_filtered_control_1
+```
+
+
+## 2.1 SmoothNormals
+
+```{r}
+# Create a function to run nowaves in a LOO manner
+run_nowaves <- function(tumor_samples, control_id, healthy_controls_all, bandwidth = 1, nchr=22) {
+  # LOO the control which the simulation samples used
+  exclude_pattern <- paste0("^", control_id, "$")
+  
+  # Subset the healthy_controls by excluding the specified control
+  healthy_controls_filtered <- healthy_controls_all[, !grepl(exclude_pattern, colnames(healthy_controls_all))]
+  print(colnames(healthy_controls_filtered))
+  # Smooth
+  controlsSmooth <- SmoothNormals(healthy_controls_filtered, bandwidth = bandwidth, nchr = nchr)
+
+  # Correct
+  CorrectTumors(tumor_samples, controlsSmooth, bandwidth = bandwidth, nchr = nchr)
+}
+
+```
+
+
+```{r}
+
+script_start_time <- Sys.time()
+
+simulation_list <- list(
+  Control_1 = simulation_tumor_using_control1,
+  Control_2 = simulation_tumor_using_control2,
+  Control_3 = simulation_tumor_using_control3,
+  Control_4 = simulation_tumor_using_control4,
+  Control_5 = simulation_tumor_using_control5,
+  Control_6 = simulation_tumor_using_control6,
+  Control_7 = simulation_tumor_using_control7,
+  Control_8 = simulation_tumor_using_control8,
+  Control_9 = simulation_tumor_using_control9,
+  Control_10 = simulation_tumor_using_control10,
+  Control_11 = simulation_tumor_using_control11,
+  Control_12 = simulation_tumor_using_control12,
+  Control_13 = simulation_tumor_using_control13,
+  Control_14 = simulation_tumor_using_control14
+)
+
+
+# Loop and save results
+corrected_results <- list()
+
+i <- 1 # for counter
+for (control in names(simulation_list)) {
+  # cat("Running simulation using", control, "...", "\n")
+  cat("Running:", control, sprintf("(%d of %d)\n", i, length(simulation_list)))
+  
+  start_time <- Sys.time()
+  
+  tumor_samples <- simulation_list[[control]]
+  corrected <- run_nowaves(tumor_samples, control, healthy_controls)
+  corrected_results[[control]] <- corrected
+  
+  # Save to file
+  saveRDS(corrected, file = file.path(output_dir, paste0("MySamples_Corrected_", control, ".rds")))
+  
+  end_time <- Sys.time()
+  elapsed <- as.numeric(difftime(end_time, start_time, units = "mins"))
+  cat("Finished", control, "in", round(elapsed, 2), "minutes\n\n")
+  
+  i <- i + 1
+}
+
+total_time <- as.numeric(difftime(Sys.time(), script_start_time, units = "mins"))
+cat("All simulations completed in", round(total_time, 2), "minutes.\n")
+
+```
+

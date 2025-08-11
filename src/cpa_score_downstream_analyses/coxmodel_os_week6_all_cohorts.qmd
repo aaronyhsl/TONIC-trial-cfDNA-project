@@ -1,0 +1,127 @@
+---
+title: "coxmodel_os_week6_all_cohorts"
+format: html
+---
+
+This is the script for multivariable analysis.
+
+Note that CPA scores and cfDNA levels have to be grouped into '1' or '2'; otherwise they are continuous data.
+
+```{r}
+getwd()
+```
+
+# Packages
+
+```{r}
+library("survival")
+library("survminer")
+library('lmtest')
+```
+
+# Get Data
+
+```{r}
+df_all <- read.csv("/home/a.lin/projects/ctDNAexpansion/data/interim/CPAscores_analysis_week6_all_cohorts/outputs/df_for_cox_regression_CPAscores_week6_all_cohorts.csv")
+```
+
+# Compute the Cox model
+
+```{r}
+colnames(df_all)
+```
+
+## Univariate Cox regression
+
+```{r}
+# apply univariate coxph function to multiple coariates at once
+
+covariates <- c('baseline_CPAscores_groups', # CPA score
+                'week6_CPAscores_groups', 
+                'fc_week6_CPAscores_groups',
+                'fc_week6_CPAscores_2_groups', 
+                'PDL1_CPS_cat', 
+                'DFI_cat')
+univ_formulas <- sapply(covariates,
+                        function(x) as.formula(paste('Surv(Time.to.death..w..1st.nivo, Censoring.survival)~', x)))
+
+univ_models <- lapply( univ_formulas, function(x){coxph(x, data=df_all)})
+
+univ_results <- lapply(univ_models,
+                       function(x){ 
+                          x <- summary(x)
+                          p.value<-signif(x$wald["pvalue"], digits=3)
+                          wald.test<-signif(x$wald["test"], digits=3)
+                          beta<-signif(x$coef[1], digits=3);#coeficient beta
+                          HR <-signif(x$coef[2], digits=3);#exp(beta)
+                          HR.confint.lower <- signif(x$conf.int[,"lower .95"], 5)
+                          HR.confint.upper <- signif(x$conf.int[,"upper .95"],5)
+                          HR <- paste0(HR, " (", 
+                                       HR.confint.lower, "-", HR.confint.upper, ")")
+                          res<-c(beta, HR, wald.test, p.value)
+                          names(res)<-c("beta", "HR (95% CI for HR)", "wald.test", 
+                                        "p.value")
+                          return(res)
+                          #return(exp(cbind(coef(x),confint(x))))
+                         })
+res <- t(as.data.frame(univ_results, check.names = FALSE))
+as.data.frame(res)
+```
+
+```{r}
+res.cox <- coxph(Surv(Time.to.death..w..1st.nivo,Censoring.survival) ~ week6_CPAscores_groups, data=df_all)
+summary(res.cox)
+```
+
+## Multivariate Cox regression
+
+### Model 1 (nested model): DFI + PDL1_CPS
+
+```{r}
+res.cox.nested <- coxph(Surv(Time.to.death..w..1st.nivo,Censoring.survival) ~ DFI_cat + PDL1_CPS_cat, data=df_all)
+summary(res.cox.nested)
+
+```
+
+### Model 2: Baseline CPA scores + DFI + PDL1_CPS
+
+```{r}
+res.cox <- coxph(Surv(Time.to.death..w..1st.nivo,Censoring.survival) ~ baseline_CPAscores_groups + DFI_cat + PDL1_CPS_cat, data=df_all)
+summary(res.cox)
+
+lrtest(res.cox.nested, res.cox)
+```
+
+### Model 3: On-nivo CPA scores + DFI + PDL1_CPS
+
+```{r}
+res.cox <- coxph(Surv(Time.to.death..w..1st.nivo,Censoring.survival) ~ week6_CPAscores_groups + DFI_cat + PDL1_CPS_cat, data=df_all)
+summary(res.cox)
+lrtest(res.cox.nested, res.cox)
+BIC(res.cox.nested)
+BIC(res.cox)
+```
+
+### On-nivo CPA scores + DFI
+
+```{r}
+res.cox <- coxph(Surv(Time.to.death..w..1st.nivo,Censoring.survival) ~ week6_CPAscores_groups + DFI_cat, data=df_all)
+summary(res.cox)
+lrtest(res.cox.nested, res.cox)
+```
+
+### Model 4: Fold-change (using median) CPA scores + DFI + PDL1_CPS
+
+```{r}
+res.cox <- coxph(Surv(Time.to.death..w..1st.nivo,Censoring.survival) ~ fc_week6_CPAscores_groups + DFI_cat + PDL1_CPS_cat, data=df_all)
+summary(res.cox)
+lrtest(res.cox.nested, res.cox)
+```
+
+### Model 5: Fold-change (using 1 as cutoff) CPA scores + DFI + PDL1_CPS
+
+```{r}
+res.cox <- coxph(Surv(Time.to.death..w..1st.nivo,Censoring.survival) ~ fc_week6_CPAscores_2_groups + DFI_cat + PDL1_CPS_cat, data=df_all)
+summary(res.cox)
+lrtest(res.cox.nested, res.cox)
+```

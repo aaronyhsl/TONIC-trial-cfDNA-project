@@ -1,0 +1,103 @@
+---
+title: "qdnaseq"
+format: html
+---
+
+
+# 1 QDNASeq
+
+## 1.1 Bin Annotation (using reference genome)
+
+-   Get the bin annotation according to the bin size
+    -   Bin annotations are the information containing in each bin, for instance: GC content, mappability, bases, residuals ...
+-   These are pre-calculated using genome build hg38 from QDNAseq.hg38 package.
+
+```{r}
+# Set bin size to 50 kbp using hg38 for annotation
+bins <- getBinAnnotations(genome = 'hg38', binSize = 100)
+```
+
+## 1.2 Processing BAM files
+
+-   Acquire all read counts for each sample with bin annotation
+    -   `binReadCounts`
+-   Filter the data based on ENCODE blacklist and 1000G residuals
+    -   `applyFilters`
+-   Estimate correction to read counts (fit a LOESS surface through the medians)
+    -   `estimateCorrection`
+-   Get corrected binned read counts (raw counts / LOESS for each GC and mappability combination)
+    -   `correctBins`
+-   Normalize bins (median normalization)
+    -   `normalizeBins`
+-   Smoothing outliers
+    -   `smoothOutlierBins`
+-   Export the data
+    -   `exportBins`
+
+### Separate all data into chunks   
+```{r}
+# Get all the read counts from each sample with bin annotation
+tumor_dir <- "/shared/data/Koklab/projects/tonic/data/cohorts/tonic1_cfdna/bam_spike_in_simulation_loo_all_controls"
+healthy_dir <- "/shared/data/Koklab/projects/tonic/data/cohorts/tonic1_cfdna/bam_healthy_donors"
+
+tumor_bams <- list.files(tumor_dir, pattern = "^simulated.*\\.bam$", full.names = TRUE)
+healthy_bams <- list.files(healthy_dir, pattern = "\\.bam$", full.names = TRUE)
+
+# combine all BAM paths
+all_bam_files <- c(tumor_bams, healthy_bams)
+
+# Split the BAM files into chunks
+# Set chunk size
+chunk_size <- 100
+# Split into chunks
+bam_chunks <- split(all_bam_files, ceiling(seq_along(all_bam_files) / chunk_size))
+```
+
+### Run QDNAseq for each chunk
+
+```{r}
+output_dir <- "~/projects/tonic_cfdna_project/src/r/spike_in_analysis/loo_all_controls/qdnaseq/chunk_rds"
+
+dir.create(output_dir, recursive = TRUE, showWarnings = TRUE)
+
+for (i in seq_along(bam_chunks)) {
+  cat("Processing chunk", i, "with", length(bam_chunks[[i]]), "samples\n")
+
+  bam_files <- bam_chunks[[i]]
+  
+  samples_readCounts <- binReadCounts(bins, bamfiles = bam_files)
+  readCountsFiltered <- applyFilters(samples_readCounts, residual=TRUE, blacklist=TRUE)
+  readCountsFiltered <- estimateCorrection(readCountsFiltered)
+  
+  # Get corrected binned read counts (raw counts / LOESS for each GC and mapability combination)
+  copyNumbers <- correctBins(readCountsFiltered)
+  # Normalization
+  copyNumbersNormalized <- normalizeBins(copyNumbers)
+  # Smoothing
+  copyNumbersSmooth <- smoothOutlierBins(copyNumbersNormalized, force=FALSE)
+
+  # Save each chunk's output
+  saveRDS(copyNumbersSmooth, file = file.path(output_dir, paste0("copyNumbersSmooth_chunk", i, ".rds")))
+}
+
+```
+
+### Combine all chunks
+```{r}
+# List all RDS files
+rds_files <- list.files(output_dir, pattern = "copyNumbersSmooth_chunk.*\\.rds$", full.names = TRUE)
+
+# Load all QDNAseqCopyNumbers objects
+copyNumbers_list <- lapply(rds_files, readRDS)
+
+# Combine them into one
+combined_copyNumbersSmooth <- Reduce(combine, copyNumbers_list)
+
+# Save final output
+saveRDS(combined_copyNumbersSmooth, file="~/projects/tonic_cfdna_project/src/r/spike_in_analysis/loo_all_controls/qdnaseq/copyNumbersSmooth_combined_bin100_simulation_loo_all_controls.rds")
+# Also export as text
+exportBins(combined_copyNumbersSmooth, file="~/projects/tonic_cfdna_project/src/r/spike_in_analysis/loo_all_controls/qdnaseq/copyNumbersSmooth_combined_bin100_simulation_loo_all_controls.txt", filter=TRUE)
+
+```
+
+

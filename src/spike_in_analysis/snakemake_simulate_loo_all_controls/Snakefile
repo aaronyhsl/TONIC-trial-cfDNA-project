@@ -1,0 +1,109 @@
+# Snakefile
+import pandas as pd
+import os
+
+# ========================================= Define inputs! =========================================
+# Define the directories
+TUMOR_BAM_DIR = "/data/bam_matador_cohort_selected"
+HEALTHY_DONOR_BAM_DIR = "/data/bam_healthy_donors"
+CELLULARITY_TABLE = "/data/processed/spike_in_analysis/cellularity_table.csv"
+
+# List all healthy bam_healthy_donors
+# Map sanitized donor names (no _) to actual filenames (with _)
+HEALTHY_DONOR_MAP = {
+    os.path.splitext(f)[0].replace("_", ""): os.path.splitext(f)[0]
+    for f in os.listdir(HEALTHY_DONOR_BAM_DIR)
+    if f.endswith(".bam") and not f.endswith(".bam.bai")
+}
+
+# Get the list of sanitized donor names
+HEALTHY_DONORS = sorted(HEALTHY_DONOR_MAP.keys())
+
+
+# Specify TF values
+TF_ZERO = ["0.000"]
+TF_NONZERO = [f"{x:.3f}" for x in (
+    [i * 0.001 for i in range(5, 11)] +  # 0.005 to 0.010
+    [i * 0.010 for i in range(2, 11)]    # 0.020 to 0.100
+)]
+
+TARGETED_TOTAL_READS = 4620000 # This is calculated based on our data: read-length 65bp, single-end read.
+SEED = 42 # This is used during downsampling to ensure reproducibility
+
+OUTPUT_DIR = "/data/bam_spike_in_simulation_loo_all_controls"
+
+# ========================================= Get cellularity for each sample =========================================
+cellularity_df = pd.read_csv(CELLULARITY_TABLE)
+cellularity_df["sample_name"] = cellularity_df["sample_name"].astype(str).str.strip()
+CELLULARITY = dict(zip(cellularity_df["sample_name"].str.strip(), cellularity_df["cellularity"]))
+
+# ========================================= Get samples =========================================
+SAMPLES = list(CELLULARITY.keys())
+# print(SAMPLES)
+# print(SAMPLES)
+# print(TF_NONZERO)
+# print(expand(f"{OUTPUT_DIR}/simulated_tf_{{tf}}_{{sample}}.bam.bai", tf=TF_NONZERO, sample=SAMPLES))
+
+# ========================================= Workflow starts =========================================
+rule all:
+    input:
+        # Only generate TF=0.000 once per healthy donor
+        expand(f"{OUTPUT_DIR}/simulated_tf000_{{donor}}.bam", donor=HEALTHY_DONORS),
+        expand(f"{OUTPUT_DIR}/simulated_tf000_{{donor}}.bam.bai", donor=HEALTHY_DONORS),
+
+        # Generate all tumor x tf x donor combinations (excluding tf=0.000)
+        expand(f"{OUTPUT_DIR}/simulated_{{sample}}_tf{{tf}}_{{donor}}.bam", sample=SAMPLES, tf=TF_NONZERO, donor=HEALTHY_DONORS),
+        expand(f"{OUTPUT_DIR}/simulated_{{sample}}_tf{{tf}}_{{donor}}.bam.bai", sample=SAMPLES, tf=TF_NONZERO, donor=HEALTHY_DONORS)
+
+rule simulate_spike_in:
+    input:
+        tumor_bam = lambda wildcards: f"{TUMOR_BAM_DIR}/{wildcards.sample}.bam",
+        healthy_bam = lambda wildcards: f"{HEALTHY_DONOR_BAM_DIR}/{HEALTHY_DONOR_MAP[wildcards.donor]}.bam"
+    output:
+        merged = f"{OUTPUT_DIR}/simulated_{{sample}}_tf{{tf}}_{{donor}}.bam",
+        index = f"{OUTPUT_DIR}/simulated_{{sample}}_tf{{tf}}_{{donor}}.bam.bai"
+
+    params:
+        cellularity = lambda wildcards: CELLULARITY[wildcards.sample],
+        tumor_out = lambda wildcards: f"{OUTPUT_DIR}/tumor_{wildcards.sample}_tf_{wildcards.tf}_{wildcards.donor}.bam",
+        healthy_out = lambda wildcards: f"{OUTPUT_DIR}/healthy_{wildcards.donor}_tf_{wildcards.tf}_{wildcards.sample}.bam" 
+
+    shell:
+        r"""
+        # Calculate number of reads needed to downsample
+        TUMOR_READS=$(echo "({wildcards.tf} * {TARGETED_TOTAL_READS}) / {params.cellularity}" | bc | awk '{{print int($1)}}')
+        HEALTHY_DONOR_READS=$(echo "({TARGETED_TOTAL_READS} - $TUMOR_READS)" | bc | awk '{{print int($1)}}')
+
+        READ_COUNT_TUMOR=$(samtools view -c {input.tumor_bam})
+        READ_COUNT_HEALTHY=$(samtools view -c {input.healthy_bam})
+
+        PROB_TUMOR=$(echo "$TUMOR_READS / $READ_COUNT_TUMOR" | bc -l)
+        PROB_HEALTHY=$(echo "$HEALTHY_DONOR_READS / $READ_COUNT_HEALTHY" | bc -l)
+
+        PROB_TUMOR_FRAC=$(printf "%.8f" "$PROB_TUMOR" | cut -d'.' -f2)
+        PROB_HEALTHY_FRAC=$(printf "%.8f" "$PROB_HEALTHY" | cut -d'.' -f2)
+
+        samtools view -s {SEED}.$PROB_TUMOR_FRAC -b {input.tumor_bam} > {params.tumor_out}
+        samtools view -s {SEED}.$PROB_HEALTHY_FRAC -b {input.healthy_bam} > {params.healthy_out}
+
+        samtools merge -f {output.merged} {params.tumor_out} {params.healthy_out}
+        samtools index {output.merged}
+        """
+        
+rule downsample_healthy_donor_only:
+    input:
+        healthy_bam = lambda wildcards: f"{HEALTHY_DONOR_BAM_DIR}/{HEALTHY_DONOR_MAP[wildcards.donor]}.bam"
+    output:
+        merged = f"{OUTPUT_DIR}/simulated_tf000_{{donor}}.bam",
+        index = f"{OUTPUT_DIR}/simulated_tf000_{{donor}}.bam.bai"
+    shell:
+        r"""
+        HEALTHY_DONOR_READS={TARGETED_TOTAL_READS}
+        READ_COUNT_HEALTHY=$(samtools view -c {input.healthy_bam})
+        PROB_HEALTHY=$(echo "$HEALTHY_DONOR_READS / $READ_COUNT_HEALTHY" | bc -l)
+        PROB_HEALTHY_FRAC=$(printf "%.8f" "$PROB_HEALTHY" | cut -d'.' -f2)
+
+        samtools view -s {SEED}.$PROB_HEALTHY_FRAC -b {input.healthy_bam} > {output.merged}
+        samtools index {output.merged}
+        """
+

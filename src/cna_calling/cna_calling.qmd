@@ -1,0 +1,197 @@
+---
+title: "cna_calling"
+format: html
+---
+
+
+# Load libraries
+```{r}
+library(QDNAseq)
+library(QDNAseq.hg38)
+library(NoWaves)
+library(CGHcall)
+```
+
+# 1 QDNASeq
+
+## 1.1 Bin Annotation (using reference genome)
+
+- Get the bin annotation according to the bin size
+  - Bin annotations are the information containing in each bin, for instance: GC content, mappability, bases, residuals ...
+- These are pre-calculated using genome build hg38 from QDNAseq.hg38 package.
+
+```{r}
+# Set bin size to 100 kbp using hg38 for annotation
+bins <- getBinAnnotations(genome = 'hg38', binSize = 100)
+```
+
+## 1.2 Processing BAM files
+
+- Acquire all read counts for each sample with bin annotation
+  - `binReadCounts`
+- Filter the data based on ENCODE blacklist and 1000G residuals
+  - `applyFilters`
+- Estimate correction to read counts (fit a LOESS surface through the medians)
+  - `estimateCorrection`
+- Get corrected binned read counts (raw counts / LOESS for each GC and mappability combination)
+  - `correctBins`
+- Normalize bins (median normalization)
+  - `normalizeBins`
+- Smoothing outliers
+  - `smoothOutlierBins`
+- Export the data
+  - `exportBins`
+
+```{r}
+# Get all the read counts from each sample with bin annotation
+samples_readCounts <- binReadCounts(bins, path = "/path/to/bam_files")
+
+# Filter the data based on ENCODE blacklist and 1000G residuals; bin=100
+readCountsFiltered <- applyFilters(samples_readCounts, residual=TRUE, blacklist=TRUE)
+
+# Estimate correction to read counts for GC content and mappability. 
+readCountsFiltered <- estimateCorrection(readCountsFiltered)
+
+# Get corrected binned read counts (raw counts / LOESS for each GC and mapability combination)
+copyNumbers <- correctBins(readCountsFiltered)
+
+# Normalization
+copyNumbersNormalized <- normalizeBins(copyNumbers)
+
+# Smoothing
+copyNumbersSmooth <- smoothOutlierBins(copyNumbersNormalized, force=FALSE)
+
+# Export QDNAseq output (export data will be log2, that is default)
+# Export QDNAseq output so it is easier for downstream analysis
+exportBins(copyNumbersSmooth, file="your/path/copyNumberSmooth.txt", filter=TRUE)
+```
+
+## 1.3 Separate tumor and healthy samples from copyNumbersSmooth data
+
+```{r}
+# Get copyNumbersSmooth data
+MyData <- read.table("~/copyNumberSmooth.txt", header=TRUE, sep="\t", na.strings=c("NA", "#N/A"), comment.char="#")
+
+# Get healthy controls
+healthy_controls <- MyData[,c(1:4,20:33)] # These are examples
+
+# Get tumor samples
+tumor_samples <- MyData[,c(1:19)] # These are examples
+```
+
+# 2 NoWaves
+
+## 2.1 SmoothNormals
+
+```{r}
+controlsSmooth <- SmoothNormals(healthy_controls, bandwidth=1, nchr=22)
+```
+
+## 2.2 CorrectTumors
+
+```{r}
+MySamples_Corrected <- CorrectTumors(tumor_samples, controlsSmooth, bandwidth=1, nchr=22)
+```
+
+# 3 CGHcall
+
+## 3.1 CGHcall for tumors
+
+```{r}
+# Use output from QDNAseq+NoWaves as input
+CGHObject <- make_cghRaw(MySamples_Corrected)
+
+# CGHcall preprocess, normalization and segmentation
+cghdata <- preprocess(CGHObject, maxmiss = 30, nchrom = 22)
+norm.cghdata <- normalize(cghdata, method = "median", smoothOutliers = TRUE)
+seg.cghdata <- segmentData(norm.cghdata, method = "DNAcopy", undo.splits = "sdundo", undo.SD = 4, clen = 10, relSDlong = 1)
+postseg.cghdata <- postsegnormalize(seg.cghdata)
+
+# Copy number calling using CGHcall
+suppressWarnings(
+  result_tumor <- CGHcall(postseg.cghdata, prior = "not all", nclass = 5, cellularity = 1, minlsforfit = 0.5, build = "GRCh38")
+)
+
+# the result of CGHcall needs to be converted to a call object.
+result_tumor <- ExpandCGHcall(result_tumor, postseg.cghdata)
+
+# Save result_tumor as an R object to a file. 
+# It takes quite some time to run, so save the `result_tumor` to RData in case you need to rerun the downstream analysis
+save(result_tumor, file = "/path/result_tumor_technical_assessment.RData")
+```
+
+```{r}
+# Load the saved result_tumor object
+load("/path/result_tumor_technical_assessment.RData")
+```
+
+```{r}
+# Use the plot() function to plot the copy number profiles
+plot(result_tumor)
+
+# You can also generate a summary plot 
+summaryPlot(result_tumor)
+```
+
+```{r}
+# Export data for downstream analyses
+# CGHcall copy number for tumors
+result_tumor_copynumber <- result_tumor@assayData[["copynumber"]]
+write.csv(result_tumor_copynumber, file = "/path/result_tumor_copynumber.csv")
+
+# CGHcall copy number segments for tumors
+result_tumor_segments <- result_tumor@assayData[["segmented"]]
+write.csv(result_tumor_segments, file = "/path/result_tumor_segments.csv")
+
+# Export CGHcall calling for tumors
+result_tumor_calls <- result_tumor@assayData[["calls"]]
+write.csv(result_tumor_calls, file = "/path/result_tumor_calls.csv")
+
+```
+
+## 3.2 CGHcall for healthy controls
+
+Since we did not have too many healthy controls, it is not possible to apply NoWaves on healthy controls. Thus, I used the healthy controls copy number from QDNAseq as input for CGHcall.
+
+```{r}
+# Use output from QDNAseq as input
+CGHObject_control <- make_cghRaw(healthy_controls)
+
+# CGHcall preprocess, normalization and segmentation
+cghdata_control <- preprocess(CGHObject_control, maxmiss = 30, nchrom = 22)
+norm.cghdata_control <- normalize(cghdata_control, method = "median", smoothOutliers = TRUE)
+seg.cghdata_control <- segmentData(norm.cghdata_control, method = "DNAcopy", undo.splits = "sdundo", undo.SD = 4, clen = 10, relSDlong = 1)
+postseg.cghdata_control <- postsegnormalize(seg.cghdata_control)
+```
+
+```{r}
+# Copy number calling using CGHcall
+suppressWarnings(
+  result_control <- CGHcall(postseg.cghdata_control, prior = "not all", nclass = 5, cellularity = 1, minlsforfit = 0.5, build = "GRCh38")
+)
+# the result of CGHcall needs to be converted to a call object.
+result_control <- ExpandCGHcall(result_control, postseg.cghdata_control)
+
+# Save result_control as an R object to a file
+save(result_control, file = "/path/result_control.RData")
+
+# Export CGHcall copy number for controls
+# This is needed for calculating CPA scores
+result_control_copynumber <- result_control@assayData[["copynumber"]]
+write.csv(result_control_copynumber, file = "/path/result_control_copynumber.csv")
+```
+
+# Optional
+### Investigate CNA profile of a specific sample
+```{r}
+# SVG graphics device
+svg("CNA_profile_healthy_6.svg", width=10, height=5)
+
+plot(result_control[,11])
+
+# Close the graphics device
+dev.off()
+
+plot(result_control[,11])
+```
+

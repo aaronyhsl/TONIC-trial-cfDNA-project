@@ -1,0 +1,131 @@
+---
+title: "cghcall"
+format: html
+---
+
+
+```{r}
+library(QDNAseq)
+library(QDNAseq.hg38)
+library(NoWaves)
+library(CGHcall)
+```
+
+```{r}
+# Output directories
+output_rds_dir <- "~/projects/tonic_cfdna_project/src/r/spike_in_analysis/loo_all_controls/cghcall"
+output_csv_dir <- "/home/a.lin/projects/tonic_cfdna_project/data/processed/CNA_calling/loo_all_controls"
+
+# Create dirs if not exist
+if (!dir.exists(output_rds_dir)) dir.create(output_rds_dir, recursive = TRUE)
+if (!dir.exists(output_csv_dir)) dir.create(output_csv_dir, recursive = TRUE)
+
+healthy_controls <- readRDS("~/projects/tonic_cfdna_project/src/r/spike_in_analysis/loo_all_controls/nowaves/healthy_controls.rds")
+
+MySamples_Corrected_Control_1 <- readRDS("~/projects/tonic_cfdna_project/src/r/spike_in_analysis/loo_all_controls/nowaves/MySamples_Corrected_Control_1.rds")
+MySamples_Corrected_Control_2 <- readRDS("~/projects/tonic_cfdna_project/src/r/spike_in_analysis/loo_all_controls/nowaves/MySamples_Corrected_Control_2.rds")
+MySamples_Corrected_Control_3 <- readRDS("~/projects/tonic_cfdna_project/src/r/spike_in_analysis/loo_all_controls/nowaves/MySamples_Corrected_Control_3.rds")
+MySamples_Corrected_Control_4 <- readRDS("~/projects/tonic_cfdna_project/src/r/spike_in_analysis/loo_all_controls/nowaves/MySamples_Corrected_Control_4.rds")
+MySamples_Corrected_Control_5 <- readRDS("~/projects/tonic_cfdna_project/src/r/spike_in_analysis/loo_all_controls/nowaves/MySamples_Corrected_Control_5.rds")
+MySamples_Corrected_Control_6 <- readRDS("~/projects/tonic_cfdna_project/src/r/spike_in_analysis/loo_all_controls/nowaves/MySamples_Corrected_Control_6.rds")
+MySamples_Corrected_Control_7 <- readRDS("~/projects/tonic_cfdna_project/src/r/spike_in_analysis/loo_all_controls/nowaves/MySamples_Corrected_Control_7.rds")
+MySamples_Corrected_Control_8 <- readRDS("~/projects/tonic_cfdna_project/src/r/spike_in_analysis/loo_all_controls/nowaves/MySamples_Corrected_Control_8.rds")
+MySamples_Corrected_Control_9 <- readRDS("~/projects/tonic_cfdna_project/src/r/spike_in_analysis/loo_all_controls/nowaves/MySamples_Corrected_Control_9.rds")
+MySamples_Corrected_Control_10 <- readRDS("~/projects/tonic_cfdna_project/src/r/spike_in_analysis/loo_all_controls/nowaves/MySamples_Corrected_Control_10.rds")
+MySamples_Corrected_Control_11 <- readRDS("~/projects/tonic_cfdna_project/src/r/spike_in_analysis/loo_all_controls/nowaves/MySamples_Corrected_Control_11.rds")
+MySamples_Corrected_Control_12 <- readRDS("~/projects/tonic_cfdna_project/src/r/spike_in_analysis/loo_all_controls/nowaves/MySamples_Corrected_Control_12.rds")
+MySamples_Corrected_Control_13 <- readRDS("~/projects/tonic_cfdna_project/src/r/spike_in_analysis/loo_all_controls/nowaves/MySamples_Corrected_Control_13.rds")
+MySamples_Corrected_Control_14 <- readRDS("~/projects/tonic_cfdna_project/src/r/spike_in_analysis/loo_all_controls/nowaves/MySamples_Corrected_Control_14.rds")
+
+
+
+```
+
+
+```{r}
+# List of corrected samples, with names
+simulation_list <- list(
+  Control_1 = MySamples_Corrected_Control_1,
+  Control_2 = MySamples_Corrected_Control_2,
+  Control_3 = MySamples_Corrected_Control_3,
+  Control_4 = MySamples_Corrected_Control_4,
+  Control_5 = MySamples_Corrected_Control_5,
+  Control_6 = MySamples_Corrected_Control_6,
+  Control_7 = MySamples_Corrected_Control_7,
+  Control_8 = MySamples_Corrected_Control_8,
+  Control_9 = MySamples_Corrected_Control_9,
+  Control_10 = MySamples_Corrected_Control_10,
+  Control_11 = MySamples_Corrected_Control_11,
+  Control_12 = MySamples_Corrected_Control_12,
+  Control_13 = MySamples_Corrected_Control_13,
+  Control_14 = MySamples_Corrected_Control_14
+)
+
+script_start_time <- Sys.time()
+
+for (control_name in names(simulation_list)) {
+  cat("Processing", control_name, "\n")
+  start_time <- Sys.time()
+  
+  MySamples_Corrected <- simulation_list[[control_name]]
+
+  # CGHcall steps
+  CGHObject <- make_cghRaw(MySamples_Corrected)
+  cghdata <- preprocess(CGHObject, maxmiss = 30, nchrom = 22)
+  norm.cghdata <- normalize(cghdata, method = "median", smoothOutliers = TRUE)
+  seg.cghdata <- segmentData(norm.cghdata, method = "DNAcopy", undo.splits = "sdundo", undo.SD = 4, clen = 10, relSDlong = 1)
+  postseg.cghdata <- postsegnormalize(seg.cghdata)
+
+  suppressWarnings(
+    result_tumor <- CGHcall(postseg.cghdata, prior = "not all", nclass = 5, cellularity = 1, minlsforfit = 0.5, build = "GRCh38")
+  )
+
+  result_tumor <- ExpandCGHcall(result_tumor, postseg.cghdata)
+
+  # Save .rds
+  saveRDS(result_tumor, file = file.path(output_rds_dir, paste0("result_tumor_", control_name, ".rds")))
+
+  # Export copy number CSVs
+  write.csv(result_tumor@assayData[["copynumber"]], file = file.path(output_csv_dir, paste0("result_tumor_copynumber_", control_name, ".csv")), row.names = TRUE)
+  write.csv(result_tumor@assayData[["segmented"]],   file = file.path(output_csv_dir, paste0("result_tumor_segments_", control_name, ".csv")), row.names = TRUE)
+  write.csv(result_tumor@assayData[["calls"]],       file = file.path(output_csv_dir, paste0("result_tumor_calls_", control_name, ".csv")), row.names = TRUE)
+
+  elapsed <- as.numeric(difftime(Sys.time(), start_time, units = "mins"))
+  cat("Finished", control_name, "in", round(elapsed, 2), "minutes.\n\n")
+}
+
+total_time <- as.numeric(difftime(Sys.time(), script_start_time, units = "mins"))
+cat("All samples completed in", round(total_time, 2), "minutes.\n")
+
+```
+
+
+
+```{r}
+## 3.2 CGHcall for healthy controls
+# Use output from QDNAseq as input
+CGHObject_control <- make_cghRaw(healthy_controls)
+
+# CGHcall preprocess, normalization and segmentation
+cghdata_control <- preprocess(CGHObject_control, maxmiss = 30, nchrom = 22)
+norm.cghdata_control <- normalize(cghdata_control, method = "median", smoothOutliers = TRUE)
+seg.cghdata_control <- segmentData(norm.cghdata_control, method = "DNAcopy", undo.splits = "sdundo", undo.SD = 4, clen = 10, relSDlong = 1)
+postseg.cghdata_control <- postsegnormalize(seg.cghdata_control)
+
+# Copy number calling using CGHcall
+suppressWarnings(
+  result_control_healthy <- CGHcall(postseg.cghdata_control, prior = "not all", nclass = 5, cellularity = 1, minlsforfit = 0.5, build = "GRCh38")
+)
+# the result of CGHcall needs to be converted to a call object.
+result_control_healthy <- ExpandCGHcall(result_control_healthy, postseg.cghdata_control)
+
+# Save result_control_healthy as an R object to a file
+# save(result_control_healthy, file = "~/projects/ctDNAexpansion/src/r/spike_in_analysis/outputs/cna_calling/result_control_healthy_spike_in_analysis.RData")
+saveRDS(result_control_healthy, file = file.path(output_rds_dir, "result_control_healthy.rds"))
+
+# Export CGHcall copy number for controls
+# result_control_healthy_copynumber <- result_control_healthy@assayData[["copynumber"]]
+# write.csv(result_control_healthy_copynumber, file = "~/projects/ctDNAexpansion/src/r/spike_in_analysis/outputs/cna_calling/result_control_healthy_copynumber_spike_in_analysis.csv")
+
+write.csv(result_control_healthy@assayData[["copynumber"]], file = file.path(output_csv_dir, "result_control_healthy_copynumber.csv"), row.names = FALSE)
+```

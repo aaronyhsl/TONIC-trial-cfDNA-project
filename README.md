@@ -1,4 +1,6 @@
 # TONIC-trial-cfDNA-project
+[![DOI](https://zenodo.org/badge/1036167979.svg)](https://doi.org/10.5281/zenodo.16798719)
+
 This is the repository linked to our publication.
 
 # Data
